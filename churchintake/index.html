@@ -317,6 +317,9 @@ input[type=color]{width:56px;height:48px;padding:4px;cursor:pointer;flex:none}
    question here reaches the build with no backend change.
    Studio mode: add ?studio to the URL to get a copyable Claude brief after sending. */
 const ENDPOINT='https://portal.seencodigital.com/api/intake';
+/* Independent Google Sheet backup (seencodigital.com account). Fire-and-forget, no-cors:
+   captures the text answers before the portal post so progress is never lost if that fails. */
+const SHEET_BACKUP='https://script.google.com/macros/s/AKfycbxX-t8E_ONzPsi8b6zF8xUjy-yqf04iv70GoATzFnyo6nc2vis6V88ak8ygF-tgDt2l/exec';
 const ASSETS='https://jkrkkoaaeiuxgujidajx.supabase.co/storage/v1/object/public/client-assets/intake/';
 const LIVE=/(^|\.)seencodigital\.com$/.test(location.hostname);
 const STUDIO=!LIVE||new URLSearchParams(location.search).has('studio');
@@ -514,7 +517,9 @@ const send=async()=>{if(busy)return;
  for(const[i,s]of steps().entries()){if($$('[data-req]',s).filter(live).some(f=>!f.querySelector('input,textarea').value.trim())||(s.contains($('svcField'))&&!rows('services').some(r=>r.time))||(s.contains($('permField'))&&!$('permField').hidden&&!$('photoPermission').checked)){show(i);check(s);return}}
  busy=true;$('next').disabled=$('back').disabled=true;$('next').textContent='Sending...';$('sendErr').hidden=$('backup').hidden=true;
  const p=finish(answers());let id='',urls=[];
- try{const{s,files}=await pack(p);
+ try{
+  if(LIVE){fetch(SHEET_BACKUP,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(p)}).catch(()=>{})}
+  const{s,files}=await pack(p);
   if(LIVE){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),90000);
    const r=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:s,signal:ac.signal});clearTimeout(t);const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||r.status);id=j.id||'';if(id)urls=urlsFor(id,files)}
   $('doneP').textContent=LIVE?`Thank you, ${p.contactName.split(' ')[0]}. We'll build a first version of the ${p.businessName} site and email a private link to ${p.email}. If anything was missing, we'll ask you for it.`:'This is what the client sees after sending. Nothing was sent, because this is the preview copy.';
