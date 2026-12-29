@@ -272,6 +272,7 @@ input[type=color]{width:56px;height:48px;padding:4px;cursor:pointer;flex:none}
   <div class="f" id="permField" hidden><label class="check"><input type="checkbox" name="photoPermission" id="photoPermission" value="Yes"><span>We have permission to publish these photos, including a parent's permission for any child who can be recognized.</span></label></div>
   <div class="f"><label class="l" for="photoFolder">Link to a photo folder</label><p class="h">Google Drive or Dropbox, if you have more. Set it so anyone with the link can view.</p><input id="photoFolder" name="photoFolder" inputmode="url" data-url autocapitalize="none"></div>
   <div class="f"><label class="l" for="videoLinks">Video links</label><textarea id="videoLinks" name="videoLinks" style="min-height:80px" placeholder="One YouTube or Vimeo link per line"></textarea></div>
+  <div class="f"><p class="l" id="lVidUp">Or upload a short video clip <small>up to 25 MB; for longer videos paste a link above</small></p><div class="drop" data-upvideo><span>Drop it here or <u>choose a file</u></span><input type="file" accept="video/*" aria-labelledby="lVidUp"></div><div class="err" hidden></div><div class="thumbs" id="vidThumb"></div></div>
 </section>
 
 <!-- 8 -->
@@ -319,7 +320,7 @@ input[type=color]{width:56px;height:48px;padding:4px;cursor:pointer;flex:none}
 const ENDPOINT='https://portal.seencodigital.com/api/intake';
 /* Independent Google Sheet backup (seencodigital.com account). Fire-and-forget, no-cors:
    captures the text answers before the portal post so progress is never lost if that fails. */
-const SHEET_BACKUP='https://script.google.com/macros/s/AKfycbxX-t8E_ONzPsi8b6zF8xUjy-yqf04iv70GoATzFnyo6nc2vis6V88ak8ygF-tgDt2l/exec';
+const SHEET_BACKUP='https://script.google.com/macros/s/AKfycbwHBNoiwbFPk99PT3Bb2hd6JKKsdDb7n6CcK4-FmMSk813hVqTSCkdrcwbiS4QQ5NBQ/exec';
 const ASSETS='https://jkrkkoaaeiuxgujidajx.supabase.co/storage/v1/object/public/client-assets/intake/';
 const LIVE=/(^|\.)seencodigital\.com$/.test(location.hostname);
 const STUDIO=!LIVE||new URLSearchParams(location.search).has('studio');
@@ -419,6 +420,15 @@ $$('[data-up]').forEach(z=>{const k=z.dataset.up,i=z.querySelector('input');i.on
  for(const v of['dragover','dragenter'])z.addEventListener(v,e=>{e.preventDefault();z.classList.add('over')});
  for(const v of['dragleave','drop'])z.addEventListener(v,()=>z.classList.remove('over'));
  z.addEventListener('drop',e=>{e.preventDefault();addFiles(k,[...e.dataTransfer.files])})});
+/* short video clip upload (goes to the client's Drive folder, not the build pipeline) */
+const VIDEO_MAX=25*1024*1024;let videoFile=null;
+(()=>{const z=document.querySelector('[data-upvideo]');if(!z)return;const i=z.querySelector('input'),e=z.parentElement.querySelector('.err'),t=$('vidThumb');
+ const take=f=>{e.hidden=true;if(!f)return;if(!/^video\//.test(f.type)){e.textContent='That is not a video file. Paste a YouTube or Vimeo link above instead.';e.hidden=false;return}if(f.size>VIDEO_MAX){e.textContent='That clip is over 25 MB. Paste a YouTube or Vimeo link above instead.';e.hidden=false;return}videoFile=f;t.textContent=f.name+' ('+(Math.round(f.size/1e5)/10)+' MB)'};
+ i.onchange=()=>{take(i.files[0]);i.value=''};
+ for(const v of['dragover','dragenter'])z.addEventListener(v,ev=>{ev.preventDefault();z.classList.add('over')});
+ for(const v of['dragleave','drop'])z.addEventListener(v,()=>z.classList.remove('over'));
+ z.addEventListener('drop',ev=>{ev.preventDefault();take(ev.dataTransfer.files[0])})})();
+const encVideo=()=>new Promise(res=>{if(!videoFile)return res(null);const r=new FileReader();r.onload=()=>res({role:'VIDEO',name:videoFile.name,mimeType:videoFile.type||'video/mp4',data:String(r.result).split(',')[1]});r.onerror=()=>res(null);r.readAsDataURL(videoFile)});
 /* pull main colors out of the logo */
 const canvas=(img,max)=>{const w=img.naturalWidth||600,h=img.naturalHeight||400,s=Math.min(1,max/Math.max(w,h)),c=el('canvas',{width:Math.max(1,Math.round(w*s)),height:Math.max(1,Math.round(h*s))});c.getContext('2d').drawImage(img,0,0,c.width,c.height);return c};
 const logoColors=()=>{const boxes=[$('logoColors'),$('logoColors2')];let top=[];if(ups.logo[0])try{const c=canvas(ups.logo[0].img,80),d=c.getContext('2d').getImageData(0,0,c.width,c.height).data,m={};
@@ -516,10 +526,13 @@ let busy=false;
 const send=async()=>{if(busy)return;
  for(const[i,s]of steps().entries()){if($$('[data-req]',s).filter(live).some(f=>!f.querySelector('input,textarea').value.trim())||(s.contains($('svcField'))&&!rows('services').some(r=>r.time))||(s.contains($('permField'))&&!$('permField').hidden&&!$('photoPermission').checked)){show(i);check(s);return}}
  busy=true;$('next').disabled=$('back').disabled=true;$('next').textContent='Sending...';$('sendErr').hidden=$('backup').hidden=true;
- const p=finish(answers());let id='',urls=[];
+ const p=finish(answers());let id='',urls=[],backedUp=false;
+ /* Independent backup: answers + files to the Google Sheet + per-client Drive folder.
+    Fires once, after packing, so the uploaded files travel with it. */
+ const backup=extra=>{if(backedUp||!LIVE)return;backedUp=true;fetch(SHEET_BACKUP,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({answers:p,files:extra||[]})}).catch(()=>{})};
  try{
-  if(LIVE){fetch(SHEET_BACKUP,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(p)}).catch(()=>{})}
-  const{s,files}=await pack(p);
+  const{s,files}=await pack(p);const vid=await encVideo();
+  backup(files.concat(vid?[vid]:[]));
   if(LIVE){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),90000);
    const r=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:s,signal:ac.signal});clearTimeout(t);const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||r.status);id=j.id||'';if(id)urls=urlsFor(id,files)}
   $('doneP').textContent=LIVE?`Thank you, ${p.contactName.split(' ')[0]}. We'll build a first version of the ${p.businessName} site and email a private link to ${p.email}. If anything was missing, we'll ask you for it.`:'This is what the client sees after sending. Nothing was sent, because this is the preview copy.';
@@ -527,7 +540,7 @@ const send=async()=>{if(busy)return;
   form.hidden=$('nav').hidden=true;$('done').hidden=false;$('where').textContent='Done';$('bar').style.width='100%';scrollTo(0,0);$('doneH').focus({preventScroll:true});
   if(STUDIO){$('studio').hidden=false;$('brief').value=brief(p,urls);$('studioP').textContent=LIVE?'Studio mode. Clients never see this. Paste it into Claude to build by hand, or let the generator build it.':'Clients never see this box. Paste it into Claude Code or a Claude chat and it builds the site.';$('again').hidden=LIVE}
   if(LIVE)try{localStorage.removeItem(KEY)}catch{}
- }catch(e){$('sendErr').textContent="It didn't go through, and your answers are still here. Check your connection and press Send it again. If it fails twice, copy your answers and email them to tyler@seencodigital.com.";$('sendErr').hidden=$('backup').hidden=false;$('sendErr').scrollIntoView({block:'center'})}
+ }catch(e){backup([]);$('sendErr').textContent="It didn't go through, and your answers are still here. Check your connection and press Send it again. If it fails twice, copy your answers and email them to tyler@seencodigital.com.";$('sendErr').hidden=$('backup').hidden=false;$('sendErr').scrollIntoView({block:'center'})}
  busy=false;$('next').disabled=$('back').disabled=false;$('next').textContent='Send it'};
 $('copyBrief').onclick=e=>copy($('brief').value,e.target);
 $('copyAnswers').onclick=e=>{const p=answers();copy(LABELS.filter(([k])=>p[k]).map(([k,l])=>l+': '+p[k]).join('\n\n'),e.target)};
